@@ -1,0 +1,63 @@
+#!/bin/bash
+# Builds the virtual unit's eMMC: same partitions as mkparts makes on the unit.
+# usage: tools/mkdisk <version, like 0.1.0-rc.62, or folder> [disk]
+# A version is downloaded from the public releases. A folder holds the *-full.raucb files of
+# a release, or images: rootfs.squashfs master.ext4 gui.tar logger.tar zImage *.dtb.
+# RECOVERY=<recovery.ext4> adds the recovery system, which is not public.
+# MASTER=<ARM program> takes the place of the release's master, to try a build of your own.
+# KEEP=<older disk> copies that unit's data: its name, pairings and recordings.
+set -euo pipefail
+I=$1 D=$(realpath -m "${2:-build/emmc.img}")
+if [ ! -d "$I" ]; then
+  I=build/releases/$1
+  [ -f "$I/manifest.json" ] || gh release download "v$1" -R cornera-org/mako-releases -D "$I" -p '*-full.raucb' -p manifest.json
+fi
+I=$(realpath "$I")
+T=$(mktemp -d "$(dirname "$D")/mkdisk.XXXX"); trap 'rm -rf "$T"' EXIT
+[ ! -e "$D" ] || { echo "$D exists: remove it first, it holds the unit's data" >&2; exit 1; }
+if [ ! -f "$I/rootfs.squashfs" ]; then
+  for b in "$I"/*-full.raucb; do
+    unsquashfs -q -n -f -d "$T/b" "$b" > /dev/null
+    version=$(sed -n 's/^version=//p' "$T/b/manifest.raucm") compatible=$(sed -n 's/^compatible=//p' "$T/b/manifest.raucm")
+  done
+  I=$T/b
+fi
+truncate -s 2G "$T/d"
+sfdisk -q "$T/d" <<'P'
+label: gpt
+size=127MiB, name=boot
+size=128MiB, name=recovery
+size=128MiB, name=system0
+size=128MiB, name=system1
+size=128MiB, name=masterA
+size=128MiB, name=masterB
+size=256MiB, name=artifacts
+name=var
+P
+sfdisk -J "$T/d" | python3 -c "
+import json,sys
+for p in json.load(sys.stdin)['partitiontable']['partitions']: print(p['name'],p['start']//2048,p['size']*512)" > "$T/parts"
+put() { dd if="$1" of="$T/d" bs=1M seek="$(awk -v n="$2" '$1==n{print $2}' "$T/parts")" conv=notrunc,sparse status=none; }
+put "$I/rootfs.squashfs" system0
+cp "$I/master.ext4" "$T/m"
+[ -z "${MASTER:-}" ] || printf 'rm /master\nwrite %s master\nsif master mode 0100755\n' "$MASTER" | debugfs -w "$T/m" > /dev/null 2>&1
+put "$T/m" masterA
+for k in gui logger; do # as RAUC lays them out: it removes what it does not know
+  h=.artifact-$k-$(sha256sum < "$I/$k.tar" | cut -d' ' -f1)
+  mkdir -p "$T/a/$k/$h"; tar xf "$I/$k.tar" -C "$T/a/$k/$h"; ln -s "$h" "$T/a/$k/$k"
+done
+truncate -s 256M "$T/i"; mkfs.ext4 -q -F -I 256 -E root_owner=0:0 -d "$T/a" "$T/i"; put "$T/i" artifacts
+truncate -s "$(awk '$1=="var"{print $3}' "$T/parts")" "$T/v"
+if [ -n "${KEEP:-}" ]; then dd if="$KEEP" of="$T/v" bs=1M skip="$(awk '$1=="var"{print $2}' "$T/parts")" conv=sparse status=none
+else mkfs.f2fs -q -f -R 0:0 -O extra_attr,inode_checksum,sb_checksum,compression "$T/v" > /dev/null; fi
+put "$T/v" var
+truncate -s 127M "$T/x"; mkfs.exfat -q "$T/x" >/dev/null; put "$T/x" boot
+[ -z "${RECOVERY:-}" ] || put "$RECOVERY" recovery
+# exfat cannot be filled without mounting it: the boot stage does that at the first start
+# With it goes RAUC's record of what is installed. The app compares releases by it.
+for s in "rootfs.0 $I/rootfs.squashfs" "master.0 $I/master.ext4"; do
+  printf '[slot.%s]\nbundle.compatible=%s\nbundle.version=%s\nstatus=ok\nsha256=%s\nsize=%s\ninstalled.timestamp=%s\ninstalled.count=1\nactivated.timestamp=%s\nactivated.count=1\n\n' \
+    "${s%% *}" "${COMPATIBLE:-${compatible:-mako-rev-a}}" "${VERSION:-${version:-dev}}" "$(sha256sum < "${s#* }" | cut -d' ' -f1)" "$(stat -c %s "${s#* }")" "$(date -u +%FT%TZ)" "$(date -u +%FT%TZ)"
+done > "$T/status.raucs"
+(cd "$I"; tar cf "$T/boot.tar" zImage *.dtb -C "$T" status.raucs); put "$T/boot.tar" system1
+mv "$T/d" "$D"; du -sh "$D"

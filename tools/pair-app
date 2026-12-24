@@ -1,0 +1,17 @@
+#!/bin/bash
+# Pairs the app on the phone with the unit, as a person does. The unit must be in pairing mode, the app on its connection page.
+# usage: tools/pair-app <agent-device command>
+cd "$(dirname "$0")/.."; A=$1 N=${2:-Mako-}
+ref() { $A snapshot -i 2>/dev/null | grep -E "$1" | head -1 | grep -oE '@e[0-9]+(-s[0-9]+)?' | head -1; }
+$A press "$(ref 'button\] "Search for a Mako"')" > /dev/null; sleep 4
+r=$(ref "button\] \"$N"); [ -n "$r" ] || { echo "unit not found"; exit 1; }
+$A press "$r" > /dev/null
+t=$(date +%s); for i in $(seq 8); do sleep 0.3; p=$(ref '"Pair . connect"'); [ -n "$p" ] && break; done
+# Android shows the request as a pop-up or only in its notification list
+[ -n "$p" ] || { $A swipe 360 5 360 1100 > /dev/null; sleep 1; p=$(ref 'Pair . connect|Tap to pair'); }
+[ -n "$p" ] || { echo "no request on the phone"; $A snapshot -i | tail -20; exit 1; }
+$A press "$p" > /dev/null
+for i in $(seq 20); do sleep 0.2; p=$(ref 'button\] "Pair"'); [ -n "$p" ] && break; done
+tools/unit shot build/run/code.png; tools/unit press 1; $A press "$p" > /dev/null
+echo "confirmed on both sides after $(($(date +%s) - t)) s"; sleep 4
+$A screenshot "$PWD/build/phone/after.png" > /dev/null; tools/unit shot build/run/after.png

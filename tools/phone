@@ -1,0 +1,59 @@
+#!/bin/bash
+# Starts an Android phone and the radio hub that links it with the unit, separate from any other emulator.
+# The first time, the unit has to be running: the phone's network takes its name and password.
+#   tools/phone start|stop|adb <args>
+set -euo pipefail
+cd "$(dirname "$0")/.."; W=$PWD/build/phone; mkdir -p "$W"/{avd/mako.avd,run,tmp}; chmod 700 "$W/run"
+SDK=${ANDROID_HOME:-$HOME/apps/Android/Sdk} EMU=$PWD/build/sdk/emulator PORT=${PHONE_PORT:-5556}
+IMG=${IMG:-system-images/android-36/google_apis/x86_64/}
+case ${1:-} in
+start)
+  [ -f "$W/pid" ] && kill -0 "$(cat "$W/pid")" 2>/dev/null && { echo "already running"; exit 1; }
+  if [ ! -x "$EMU/emulator" ]; then # 37.3.10: the version the radio hub was tried with
+    mkdir -p build/sdk; curl -fL -o build/sdk/emulator.zip https://dl.google.com/android/repository/emulator-linux_x64-16970787.zip
+    unzip -q build/sdk/emulator.zip -d build/sdk; rm build/sdk/emulator.zip
+  fi
+  # a small SDK folder: this emulator, the installed system image
+  mkdir -p "$W/sdk"; ln -sfn "$EMU" "$W/sdk/emulator"; ln -sfn "$SDK/system-images" "$W/sdk/system-images"; ln -sfn "$SDK/platform-tools" "$W/sdk/platform-tools"; ln -sfn "$SDK/platforms" "$W/sdk/platforms"
+  printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-36\n' "$W/avd/mako.avd" > "$W/avd/mako.ini"
+  [ -f "$W/avd/mako.avd/config.ini" ] || cat > "$W/avd/mako.avd/config.ini" <<C
+AvdId=mako
+avd.ini.displayname=Mako simulator phone
+avd.ini.encoding=UTF-8
+PlayStore.enabled=false
+abi.type=x86_64
+hw.cpu.arch=x86_64
+hw.cpu.ncore=4
+hw.ramSize=3072
+hw.lcd.density=280
+hw.lcd.width=720
+hw.lcd.height=1600
+hw.keyboard=yes
+hw.gpu.enabled=yes
+hw.gpu.mode=software
+hw.audioInput=no
+hw.camera.back=none
+hw.camera.front=none
+disk.dataPartition.size=4G
+fastboot.forceColdBoot=yes
+image.sysdir.1=$IMG
+tag.id=google_apis
+target=android-36
+C
+  while ss -Hltn "sport = :$PORT or sport = :$((PORT + 1))" | grep -q .; do sleep 0.2; done # still held by the last one
+  { read -r NAME; read -r PASS; } < <(tools/unit identity)
+  H=build/hub; mkdir -p $H
+  setsid radio/hub "$EMU/netsimd" $H "$NAME" "$PASS" > $H/hub.log 2>&1 < /dev/null &
+  echo $! > $H/pid
+  for i in $(seq 40); do [ -S $H/netsim.sock ] && break; sleep 0.1; done
+  env ANDROID_HOME="$W/sdk" ANDROID_SDK_ROOT="$W/sdk" ANDROID_AVD_HOME="$W/avd" XDG_RUNTIME_DIR="$W/run" TMPDIR="$W/tmp" \
+    setsid "$W/sdk/emulator/emulator" -avd mako -ports "$PORT,$((PORT + 1))" -no-window -no-audio -no-boot-anim -no-metrics -no-snapshot -gpu swiftshader_indirect ${EMU_ARGS:-} \
+    -packet-streamer-endpoint "unix:$PWD/$H/netsim.sock" > "$W/log" 2>&1 < /dev/null &
+  echo $! > "$W/pid" ;;
+stop) [ -f build/hub/pid ] && kill "$(cat build/hub/pid)" 2>/dev/null || true; rm -f build/hub/pid
+  if [ -f "$W/pid" ] && kill "$(cat "$W/pid")" 2>/dev/null; then # the next start needs it to be gone
+    for i in $(seq 100); do kill -0 "$(cat "$W/pid")" 2>/dev/null || break; sleep 0.1; done; echo stopped
+  fi; rm -f "$W/pid" ;;
+adb) shift; exec "$SDK/platform-tools/adb" -s "emulator-$PORT" "$@" ;;
+*) sed -n 2,5p "$0"; exit 2 ;;
+esac

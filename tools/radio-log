@@ -1,0 +1,36 @@
+#!/bin/bash
+# What the app and the unit say to each other.
+#   tools/radio-log ble [first line of build/hub/hci.log]   the messages over Bluetooth, without passwords and keys
+#   tools/radio-log wifi <seconds> <file.pcap>              the phone's Wi-Fi traffic, for Wireshark or tcpdump -r
+set -euo pipefail
+cd "$(dirname "$0")/.."
+case ${1:-} in
+ble) exec python3 - "${2:-0}" <<'P'
+import re, struct, sys
+part, text = {'<': b'', '>': b''}, {'<': b'', '>': b''}  # < to the unit, > from the unit
+for line in open('build/hub/hci.log').readlines()[int(sys.argv[1]):]:
+    at, way, data = line.split()
+    p = bytes.fromhex(data)
+    if p[0] != 2:
+        continue
+    if p[2] >> 4 & 3 != 1:
+        part[way] = b''
+    part[way] += p[5:]
+    m = part[way]
+    if len(m) < 7 or len(m) != 4 + struct.unpack('<H', m[:2])[0]:
+        continue
+    att = m[4:] if m[2:4] == b'\4\0' else m[6:] if m[2] >= 0x40 else b''  # the plain channel, or an enhanced one
+    if att[:1] not in (b'\x1b', b'\x12'):
+        continue
+    text[way] += att[3:]
+    while b'\n' in text[way]:
+        one, text[way] = text[way].split(b'\n', 1)
+        one = re.sub(rb'"((?:pass\w*|psk|key|token|secret)\w*)":"[^"]*"', rb'"\1":"***"', one)
+        print(at, way, one[:300].decode(errors='replace'))
+P
+  ;;
+wifi) for p in $(pgrep -x netsimd); do [ "$(readlink "/proc/$p/exe")" = "$PWD/build/sdk/emulator/netsimd" ] && break; p=; done
+  [ -n "${p:-}" ] || { echo "the phone is not running"; exit 1; }
+  timeout "$2" nsenter -t "$p" -U -n --preserve-credentials tcpdump -Z root -i phone0 -U -w - > "$3" 2> /dev/null || true ;;
+*) sed -n 2,4p "$0"; exit 2 ;;
+esac

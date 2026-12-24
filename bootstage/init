@@ -1,0 +1,62 @@
+#!/bin/sh
+# Runs before the unit's own system, in the place of its boot loader.
+B=/bin/busybox
+$B mount -t proc proc /proc; $B mount -t sysfs sys /sys; $B mount -t devtmpfs dev /dev
+exec < /dev/console > /dev/console 2>&1
+i=0; while [ ! -b /dev/mmcblk1p8 ] && [ $i -lt 100 ]; do $B sleep 0.1; i=$((i+1)); done
+$B mkdir -p /t
+if $B mount -t f2fs /dev/mmcblk1p8 /t; then
+  $B mkdir -p /t/cache /t/data /t/lib/rauc /t/lib/ssh /t/log /t/spool /t/empty; $B ln -sfn /run /t/run
+  # the launcher's key, given at start through QEMU's firmware interface
+  k=/sys/firmware/qemu_fw_cfg/by_name/opt/sim/ssh.pub/raw
+  if [ -f $k ]; then $B cat $k > /t/lib/ssh/authorized_keys; $B chmod 700 /t/lib/ssh; $B chmod 600 /t/lib/ssh/authorized_keys; fi
+  $B umount /t
+fi
+# the boot partition: filled at the first start, as mkparts does on a unit
+$B mount -t exfat /dev/mmcblk1p1 /t || exec $B sh
+if [ ! -f /t/boot.cfg ]; then
+  # tools/mkdisk left the kernel in slot B, which is empty until the first update
+  $B tar xf /dev/mmcblk1p4 -C /t && $B dd if=/dev/zero of=/dev/mmcblk1p4 bs=1M count=8 2> /dev/null
+  $B mv /t/status.raucs /
+  dtb=$(cd /t; echo *.dtb); n=2
+  for s in R A B; do
+    printf 'kernel=zImage\ndtb=%s\nargs=console=ttyS3,115200 earlycon root=/dev/mmcblk1p%s ro rootwait\n' "$dtb" $n > /t/$s.cfg; n=$((n+1))
+  done
+  for s in R A B M N; do echo good > /t/$s.state; done
+  printf 'slot=A\nmaster=M\n' > /t/boot.cfg
+fi
+SIM=$($B cat /proc/cmdline)
+case " $SIM " in *" sim.recovery "*) r=R ;; *) r= ;; esac
+if ! picked=$(/slots /t $r); then echo "SIM: nothing to start: a real unit would stay dark"; $B umount /t; $B sleep 1; $B poweroff -f; fi
+$B umount /t
+set -- $picked; slot=$1 master=$2; shift 2
+line="$* rauc.slot=$slot"; [ $master = - ] || line="$line cornera.master.slot=$master"
+echo "$line $SIM" > /proc/cmdline
+root=${line#* root=}; root=${root%% *}
+if ! $B mount -t squashfs -o ro $root /newroot && ! $B mount -t ext4 -o ro $root /newroot; then
+  # the unit's kernel stops here, and the unit starts again
+  echo "SIM: no system in $root"; $B sleep 2; $B reboot -f
+fi
+$B ip link set eth0 up; $B ip addr add 10.0.2.15/24 dev eth0; $B ip route add default via 10.0.2.2
+# releases before 0.1.0-rc.63 do not read the launcher's key: change that one setting for them
+c=etc/ssh/sshd_config; $B mount -t f2fs /dev/mmcblk1p8 /t; o=/t/overlay/$c
+if $B grep -q /var/lib/ssh/authorized_keys /newroot/$c; then $B rm -f $o; else
+  $B mkdir -p ${o%/*}; $B sed 's|^AuthorizedKeysFile.*|AuthorizedKeysFile /var/lib/ssh/authorized_keys|' /newroot/$c > $o
+fi
+[ ! -f /status.raucs ] || $B cp /status.raucs /t/lib/rauc/
+$B umount /t
+for p in /sys/class/virtio-ports/*; do
+  [ "$($B cat $p/name)" = sim.keys ] && /buttons /dev/${p##*/}
+done
+[ -c /dev/ttyS1 ] && /hciat /dev/ttyS1 &
+# the phone's Wi-Fi: the second card and the cable to the emulator, in a network of their own
+if [ -d /sys/class/net/eth1 ] && [ -d /sys/class/net/wlan1 ]; then
+  $B unshare -n /station eth1 wlan1 /newroot &
+  $B sleep 0.2
+  $B chroot /newroot /usr/sbin/iw "phy#$($B cat /sys/class/net/wlan1/phy80211/index)" set netns $!
+  $B ip link set eth1 netns $!
+fi
+echo "SIM: $($B cat /proc/uptime) starting the unit"
+$B umount /sys; $B umount /proc
+$B mount --move /dev /newroot/dev
+exec $B switch_root /newroot /sbin/init

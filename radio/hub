@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""The air between the virtual unit and the Android emulator. Needs no admin rights.
+
+usage: radio/hub <netsimd> <folder for the sockets> <Wi-Fi name> <Wi-Fi password>
+
+It runs the emulator's radio service (netsimd) in a private network and offers in the folder:
+  netsim.sock  for the emulator (-packet-streamer-endpoint)
+  bt.sock      the unit's Bluetooth: raw HCI, whole packets
+  wifi.sock    the phone's Wi-Fi traffic: Ethernet frames, as QEMU's stream network sends them
+
+Bluetooth: one radio connection outlives the unit's restarts, so its address stays. One command is
+answered here: netsim 37.3.10 dies when Linux sets the authenticated payload timeout (0x0c7c) on an
+LE link, which it does right after encryption starts.
+
+Wi-Fi: the emulator only joins netsim's own access point, so that one takes the unit's name and
+password. Its traffic goes on to the unit, where bootstage/station.c joins the unit's real network.
+"""
+import asyncio, os, signal, socket, struct, subprocess, sys, time
+
+HCI_PORT = 19001
+TAP = 'phone0'
+LOG = None
+WRITE_AUTH_PAYLOAD_TIMEOUT = 0x0C7C
+HEADER = {1: (3, lambda h: h[2]), 2: (4, lambda h: struct.unpack('<H', h[2:4])[0]),
+          3: (3, lambda h: h[2]), 4: (2, lambda h: h[1]), 5: (4, lambda h: struct.unpack('<H', h[2:4])[0] & 0x3FFF)}
+
+
+async def packet(r):
+    kind = await r.readexactly(1)
+    size, length = HEADER[kind[0]]
+    head = await r.readexactly(size)
+    return kind + head + await r.readexactly(length(head))
+
+
+def log(way, p):
+    if LOG:
+        LOG.write(f'{time.monotonic():.3f} {way} {p.hex()}\n')
+
+
+class Radio:
+    """One lasting connection to netsim, so that the unit keeps its Bluetooth address over restarts."""
+
+    def __init__(self):
+        self.r = self.w = self.unit = self.spare = None
+        self.ready = asyncio.Event()
+
+    async def command(self, p):
+        self.w.write(p)
+        while True:
+            e = await packet(self.r)
+            if e[0] == 4 and e[1] == 0x0E and e[4:6] == p[1:3]:
+                return e
+
+    async def reset(self):
+        await self.command(bytes([1, 0x03, 0x0C, 0]))
+
+    async def connect(self):
+        while True:
+            try:
+                self.r, self.w = await asyncio.open_connection('127.0.0.1', HCI_PORT)
+                await self.reset()
+                address = (await self.command(bytes([1, 0x09, 0x10, 0])))[7:13]
+            except (OSError, asyncio.IncompleteReadError):
+                await asyncio.sleep(0.2)
+                continue
+            if any(address):
+                print('the unit is', ':'.join(f'{b:02X}' for b in reversed(address)), flush=True)
+                return
+            self.spare = self.w  # netsim's first device gets an all-zero address, which BlueZ refuses
+
+    async def run(self):
+        while True:
+            await self.connect()
+            self.ready.set()
+            try:
+                while True:
+                    p = await packet(self.r)
+                    if self.unit:
+                        log('<', p)
+                        self.unit.write(p)
+            except (asyncio.IncompleteReadError, ConnectionError):
+                print('the radio is gone', flush=True)
+            self.ready.clear()
+            if self.unit:
+                self.unit.close()
+
+    async def on_unit(self, r, w):
+        await self.ready.wait()
+        if self.unit:
+            self.unit.close()
+        self.unit = w
+        try:
+            while True:
+                p = await packet(r)
+                log('>', p)
+                if p[0] == 1 and struct.unpack('<H', p[1:3])[0] == WRITE_AUTH_PAYLOAD_TIMEOUT:
+                    reply = bytes([4, 0x0E, 6, 1]) + p[1:3] + b'\0' + p[4:6]
+                    log('=', reply)
+                    w.write(reply)
+                else:
+                    self.w.write(p)
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass
+        w.close()
+        if self.unit is w:
+            self.unit = None
+            self.w.write(bytes([1, 0x03, 0x0C, 0]))  # the unit is off: stop advertising, drop links
+
+
+
+def smaller(p, most=1400):
+    """The emulator's Wi-Fi card loses packets above some 1470 bytes: new connections agree on less, as behind many routers."""
+    if p[12:14] != b'\x08\0' or p[23] != 6:
+        return p
+    t = 14 + (p[14] & 15) * 4
+    if len(p) < t + 20 or not p[t + 13] & 2:
+        return p
+    p, i, end = bytearray(p), t + 20, t + (p[t + 12] >> 4) * 4
+    while i + 1 < end and p[i]:
+        if p[i] == 2:
+            old, = struct.unpack_from('>H', p, i + 2)
+            if old > most and not (i + 2 - t) % 2:
+                total, = struct.unpack_from('>H', p, t + 16)
+                total = (~total & 0xFFFF) + (~old & 0xFFFF) + most
+                total = (total & 0xFFFF) + (total >> 16)
+                total = (total & 0xFFFF) + (total >> 16)
+                struct.pack_into('>H', p, i + 2, most)
+                struct.pack_into('>H', p, t + 16, ~total & 0xFFFF)
+            break
+        i += 1 if p[i] == 1 else max(p[i + 1], 2)
+    return bytes(p)
+
+
+class Wifi:
+    """Ethernet frames between netsim's tap and the unit."""
+
+    def __init__(self):
+        self.unit = None
+        self.tap = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(3))
+        self.tap.bind((TAP, 0))
+        self.tap.setblocking(False)
+        asyncio.get_running_loop().add_reader(self.tap, self.from_phone)
+
+    def from_phone(self):
+        p, address = self.tap.recvfrom(65536)
+        if address[2] != socket.PACKET_OUTGOING and self.unit:
+            p = smaller(p)
+            self.unit.write(struct.pack('>I', len(p)) + p)
+
+    async def on_unit(self, r, w):
+        self.unit = w
+        try:
+            while True:
+                p = await r.readexactly(struct.unpack('>I', await r.readexactly(4))[0])
+                try:
+                    self.tap.send(p)
+                except OSError:
+                    pass  # full or too long: lost, as in the air
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass
+        if self.unit is w:
+            self.unit = None
+
+
+def sh(*a):
+    subprocess.run(a, check=True)
+
+
+async def main():
+    global LOG
+    netsimd, folder, name, password = sys.argv[1:5]
+    folder = os.path.abspath(folder)
+    LOG = open(f'{folder}/hci.log', 'w', buffering=1)
+    for s in ('netsim', 'bt', 'wifi'):
+        if os.path.exists(f'{folder}/{s}.sock'):
+            os.unlink(f'{folder}/{s}.sock')
+    sh('ip', 'link', 'set', 'lo', 'up')
+    sh('ip', 'tuntap', 'add', TAP, 'mode', 'tap')
+    sh('sysctl', '-qw', f'net.ipv6.conf.{TAP}.disable_ipv6=1')
+    sh('ip', 'link', 'set', TAP, 'up')
+    env = dict(os.environ, XDG_RUNTIME_DIR=folder, TMPDIR=folder)
+    netsim = subprocess.Popen([netsimd, '-l', '--no-shutdown', '--grpc-uds-path', f'{folder}/netsim.sock',
+                               '--hci-port', str(HCI_PORT), '--wifi-ssid', name, '--wifi-password', password,
+                               '--wifi-tap', TAP], env=env, stdout=open(f'{folder}/netsim.log', 'w'), stderr=subprocess.STDOUT)
+    loop = asyncio.get_running_loop()
+    for s in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(s, lambda: (netsim.kill(), os._exit(0)))
+    radio, wifi = Radio(), Wifi()
+    await asyncio.start_unix_server(radio.on_unit, f'{folder}/bt.sock')
+    await asyncio.start_unix_server(wifi.on_unit, f'{folder}/wifi.sock')
+    task = asyncio.create_task(radio.run())
+    while netsim.poll() is None and not task.done():
+        await asyncio.sleep(0.5)
+    netsim.kill()
+    sys.exit(f'netsimd stopped ({netsim.poll()})' if not task.done() else task.exception())
+
+
+if os.environ.get('MAKO_HUB') != '1':
+    os.environ['MAKO_HUB'] = '1'
+    os.execvp('unshare', ['unshare', '-Urn', sys.executable, os.path.abspath(__file__), *sys.argv[1:]])
+asyncio.run(main())

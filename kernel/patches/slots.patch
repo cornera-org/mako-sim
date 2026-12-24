@@ -1,0 +1,109 @@
+--- a/fs/proc/cmdline.c
++++ b/fs/proc/cmdline.c
+@@ -3,22 +3,59 @@
+ #include <linux/init.h>
+ #include <linux/proc_fs.h>
+ #include <linux/seq_file.h>
++#include <linux/slab.h>
++#include <linux/uaccess.h>
++#include <asm/setup.h>
+ #include "internal.h"
+ 
++/* Simulator: the boot stage picks the slot, so it sets the command line, once. */
++static char *sim_cmdline;
++
+ static int cmdline_proc_show(struct seq_file *m, void *v)
+ {
+-	seq_puts(m, saved_command_line);
++	seq_puts(m, READ_ONCE(sim_cmdline) ?: saved_command_line);
+ 	seq_putc(m, '\n');
+ 	return 0;
+ }
+ 
++static ssize_t cmdline_proc_write(struct file *file, const char __user *from,
++				  size_t size, loff_t *pos)
++{
++	char *line;
++
++	if (size >= COMMAND_LINE_SIZE)
++		return -EINVAL;
++	line = memdup_user_nul(from, size);
++	if (IS_ERR(line))
++		return PTR_ERR(line);
++	strim(line);
++	if (cmpxchg(&sim_cmdline, NULL, line)) {
++		kfree(line);
++		return -EPERM;
++	}
++	return size;
++}
++
++static int cmdline_proc_open(struct inode *inode, struct file *file)
++{
++	return single_open(file, cmdline_proc_show, NULL);
++}
++
++static const struct proc_ops cmdline_proc_ops = {
++	.proc_open	= cmdline_proc_open,
++	.proc_read	= seq_read,
++	.proc_write	= cmdline_proc_write,
++	.proc_lseek	= seq_lseek,
++	.proc_release	= single_release,
++};
++
+ static int __init proc_cmdline_init(void)
+ {
+ 	struct proc_dir_entry *pde;
+ 
+-	pde = proc_create_single("cmdline", 0, NULL, cmdline_proc_show);
+-	pde_make_permanent(pde);
+-	pde->size = saved_command_line_len + 1;
++	pde = proc_create("cmdline", 0644, NULL, &cmdline_proc_ops);
++	if (!pde)
++		return -ENOMEM;
+ 	return 0;
+ }
+ fs_initcall(proc_cmdline_init);
+--- a/drivers/char/mem.c
++++ b/drivers/char/mem.c
+@@ -10,6 +10,7 @@
+  */
+ 
+ #include <linux/mm.h>
++#include <linux/pci.h>
+ #include <linux/miscdevice.h>
+ #include <linux/slab.h>
+ #include <linux/vmalloc.h>
+@@ -322,10 +323,31 @@
+ #endif
+ };
+ 
++/*
++ * Simulator: the page with the T113's RTC registers. QEMU has its flash there,
++ * so it is kept in a shared memory device (ivshmem), which outlives a reset.
++ */
++#define SIM_RTC_PFN	(0x07090000 >> PAGE_SHIFT)
++
++static void sim_rtc_redirect(struct vm_area_struct *vma)
++{
++	struct pci_dev *dev;
++
++	if (vma->vm_pgoff != SIM_RTC_PFN)
++		return;
++	dev = pci_get_device(PCI_VENDOR_ID_REDHAT_QUMRANET, 0x1110, NULL);
++	if (dev && !pci_enable_device_mem(dev))
++		vma->vm_pgoff = pci_resource_start(dev, 2) >> PAGE_SHIFT;
++	pci_dev_put(dev);
++}
++
+ static int mmap_mem(struct file *file, struct vm_area_struct *vma)
+ {
+ 	size_t size = vma->vm_end - vma->vm_start;
+-	phys_addr_t offset = (phys_addr_t)vma->vm_pgoff << PAGE_SHIFT;
++	phys_addr_t offset;
++
++	sim_rtc_redirect(vma);
++	offset = (phys_addr_t)vma->vm_pgoff << PAGE_SHIFT;
+ 
+ 	/* Does it even fit in phys_addr_t? */
+ 	if (offset >> PAGE_SHIFT != vma->vm_pgoff)
