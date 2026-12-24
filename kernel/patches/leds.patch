@@ -1,0 +1,88 @@
+--- a/drivers/leds/rgb/leds-sim.c
++++ b/drivers/leds/rgb/leds-sim.c
+@@ -0,0 +1,76 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Simulator: the eight LEDs of the unit's bar. Their colours go into the shared
++ * memory page behind the RTC registers, three bytes each, for tools/window.
++ */
++#include <linux/io.h>
++#include <linux/led-class-multicolor.h>
++#include <linux/pci.h>
++#include <linux/platform_device.h>
++
++#define SIM_LEDS	8
++#define SIM_LEDS_AT	0x800
++
++struct sim_led {
++	struct led_classdev_mc mc;
++	struct mc_subled colors[3];
++	u8 __iomem *at;
++	char name[8];
++};
++
++static void sim_led_set(struct led_classdev *cdev, enum led_brightness brightness)
++{
++	struct led_classdev_mc *mc = lcdev_to_mccdev(cdev);
++	struct sim_led *led = container_of(mc, struct sim_led, mc);
++	int i;
++
++	led_mc_calc_color_components(mc, brightness);
++	for (i = 0; i < 3; i++)
++		writeb(led->colors[i].brightness, led->at + i);
++}
++
++static int __init sim_leds_init(void)
++{
++	static const int colors[] = { LED_COLOR_ID_RED, LED_COLOR_ID_GREEN, LED_COLOR_ID_BLUE };
++	struct pci_dev *pci = pci_get_device(PCI_VENDOR_ID_REDHAT_QUMRANET, 0x1110, NULL);
++	struct platform_device *bar;
++	struct sim_led *leds;
++	u8 __iomem *page;
++	int i, c, err;
++
++	if (!pci)
++		return 0;
++	err = pci_enable_device_mem(pci);
++	page = err ? NULL : ioremap(pci_resource_start(pci, 2), PAGE_SIZE);
++	pci_dev_put(pci);
++	if (!page)
++		return -ENODEV;
++	bar = platform_device_register_simple("leds-sim", -1, NULL, 0);
++	if (IS_ERR(bar))
++		return PTR_ERR(bar);
++	leds = devm_kcalloc(&bar->dev, SIM_LEDS, sizeof(*leds), GFP_KERNEL);
++	if (!leds)
++		return -ENOMEM;
++
++	for (i = 0; i < SIM_LEDS; i++) {
++		struct sim_led *led = &leds[i];
++
++		for (c = 0; c < 3; c++) {
++			led->colors[c].color_index = colors[c];
++			led->colors[c].channel = c;
++		}
++		led->at = page + SIM_LEDS_AT + i * 3;
++		snprintf(led->name, sizeof(led->name), "led%d", i);
++		led->mc.subled_info = led->colors;
++		led->mc.num_colors = 3;
++		led->mc.led_cdev.name = led->name;
++		led->mc.led_cdev.max_brightness = 255;
++		led->mc.led_cdev.brightness_set = sim_led_set;
++		sim_led_set(&led->mc.led_cdev, 0);
++		err = led_classdev_multicolor_register(&bar->dev, &led->mc);
++		if (err)
++			return err;
++	}
++	return 0;
++}
++late_initcall(sim_leds_init);
+--- a/drivers/leds/rgb/Makefile
++++ b/drivers/leds/rgb/Makefile
+@@ -1,5 +1,6 @@
+ # SPDX-License-Identifier: GPL-2.0
+ 
++obj-y					+= leds-sim.o
+ obj-$(CONFIG_LEDS_GROUP_MULTICOLOR)	+= leds-group-multicolor.o
+ obj-$(CONFIG_LEDS_KTD202X)		+= leds-ktd202x.o
+ obj-$(CONFIG_LEDS_NCP5623)		+= leds-ncp5623.o

@@ -15,9 +15,9 @@ Not a speed test: a PC is not a T113.
 | Kernel | Same version and configuration, plus drivers for the virtual machine |
 | Bootloader | Its slot rules, rewritten in `bootstage/slots.c`. awboot itself does not run |
 | Bluetooth, Wi-Fi | Virtual radios with the real protocols and pairing |
-| Four buttons | Sent with `tools/unit press` |
+| Four buttons | In the window, or `tools/unit press` |
+| LED bar | Shown in the window. Its Linux driver is a stand-in, `kernel/patches/leds.patch` |
 | Management MCU | Its firmware built for the PC, if you have it. See below |
-| LED bar, backlight | Told as values, not drawn yet |
 | Motion sensor, GPS, CAN | Not there yet |
 
 The kernel a release installs is checked, but the simulator starts its own.
@@ -53,6 +53,21 @@ The hub's HTTP port is `127.0.0.1:18000` and the message broker is
 
 `tools/mkdisk` can also put your own hub in a release, or keep the data of an
 older disk. Its first lines explain how.
+
+## The window
+
+```sh
+tools/window                  # http://127.0.0.1:18080, in your browser
+```
+
+The unit's front, live: screen, LED bar and buttons. Click and hold them, or
+use the keys 1 to 4. With an MCU you also set battery, temperature, charger and
+vehicle supply. It can start the unit too. Only this PC can reach it.
+
+## A ride
+
+The logger listens on `ws://127.0.0.1:12005/telemetry/ws`. Whatever sends
+telemetry there fills the dashboard and the LED bar.
 
 ## Management MCU
 

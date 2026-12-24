@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""The unit in the browser: screen, LED bar, buttons, battery and supplies.
+    tools/window [--no-browser]      http://127.0.0.1:18080, or WINDOW_PORT
+It only listens on this PC. Works before the unit is started, and after."""
+import base64, http.server, json, os, re, socket, subprocess, sys, threading, time, urllib.request, webbrowser
+
+os.chdir(os.path.dirname(os.path.abspath(__file__)) + '/..')
+RUN = 'build/run'
+PORT = int(os.environ.get('WINDOW_PORT', 18080))
+HUB = f"http://127.0.0.1:{os.environ.get('API_PORT', 18000)}/"
+COMMANDS = re.compile(r'(button [01]|key [234] [01]|(battery|usb|vcc|temperature) -?\d{1,5}|start|stop)')
+
+# What the page shows: name -> (number of the change, value). Each page gets the changes since its last.
+state, changed, count = {}, threading.Condition(), 0
+pages = 0
+
+
+def tell(**values):
+    global count
+    with changed:
+        for name, value in values.items():
+            if name not in state or state[name][1] != value:
+                count += 1
+                state[name] = (count, value)
+        changed.notify_all()
+
+
+def connect(name):
+    s = socket.socket(socket.AF_UNIX)
+    try:
+        s.connect(f'{RUN}/{name}')
+        return s
+    except OSError:
+        s.close()
+        return None
+
+
+board = keys = None
+
+
+def watch_board():
+    """The MCU and what is around it."""
+    global board
+    while True:
+        board = connect('board')
+        if board:
+            tell(mcu=True)
+            try:
+                board.sendall(b'state\n')
+                for line in board.makefile():
+                    name, *words = line.split()
+                    if name == 'pin':
+                        tell(**{'pin ' + words[0]: int(words[1])})
+                    elif name in ('usb', 'vcc', 'temperature', 'backlight', 'standby'):
+                        tell(**{name: float(words[0])})
+                    elif name in ('leds', 'halt'):
+                        tell(**{name: ' '.join(words)})
+                    elif name == 'battery':
+                        tell(battery=[int(w) for w in words])
+            except OSError:
+                pass
+        board = None
+        tell(mcu=False, leds='', halt='')
+        time.sleep(0.3)
+
+
+def watch_screen():
+    """The picture, as often as it changes, up to 25 times a second."""
+    global keys
+    file = os.path.abspath(RUN + '/screen.png')
+    while True:
+        s = connect('screen')
+        if s:
+            try:
+                f = s.makefile('rw')
+                f.readline()
+                shot = {'execute': 'screendump', 'arguments': {'filename': file, 'format': 'png'}}
+                ask(f, {'execute': 'qmp_capabilities'})
+                tell(linux=True)
+                while True:
+                    if pages == 0:
+                        ask(f, {'execute': 'query-status'})  # is it still there?
+                        time.sleep(0.5)
+                        continue
+                    ask(f, shot)
+                    with open(RUN + '/rtc', 'rb') as shared:  # kernel/patches/leds.patch puts them there
+                        shared.seek(0x800)
+                        tell(**{'linux leds': shared.read(24).hex()})
+                    with open(file, 'rb') as picture:
+                        tell(screen=base64.b64encode(picture.read()).decode())
+                    time.sleep(0.04)
+            except (OSError, ValueError):
+                pass
+            s.close()
+        tell(linux=False, hub=False, screen='', **{'linux leds': ''})
+        if keys:
+            keys.close()
+            keys = None
+        time.sleep(0.3)
+
+
+def ask(f, command):
+    f.write(json.dumps(command) + '\n')
+    f.flush()
+    while True:
+        answer = json.loads(f.readline())  # ValueError at the end of the machine
+        if 'event' not in answer:
+            return answer
+
+
+def watch_hub():
+    while True:
+        if state.get('linux', (0, False))[1] and not state.get('hub', (0, False))[1]:
+            try:
+                urllib.request.urlopen(HUB, timeout=1).close()
+                tell(hub=True)
+            except urllib.error.HTTPError:
+                tell(hub=True)
+            except OSError:
+                pass
+        time.sleep(0.5)
+
+
+def command(line):
+    global keys
+    if line in ('start', 'stop'):
+        done = subprocess.run(['tools/unit', line], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        return (done.stdout + done.stderr).strip() if done.returncode else ''
+    if board:
+        board.sendall(line.encode() + b'\n')
+        return ''
+    word = line.split()
+    if word[0] in ('button', 'key'):  # no MCU: the buttons go straight to Linux
+        keys = keys or connect('keys')
+        if keys:
+            keys.sendall(f"{'1' if word[0] == 'button' else word[1]} {word[-1]}\n".encode())
+            return ''
+    return 'The unit is off'
+
+
+class Page(http.server.BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+
+    def allowed(self):
+        """Only this PC's browser on this page, not another site through it."""
+        if self.headers.get('Host') in (f'127.0.0.1:{PORT}', f'localhost:{PORT}'):
+            return True
+        self.answer(403, 'text/plain', b'')
+        return False
+
+    def answer(self, code, kind, body):
+        self.send_response(code)
+        self.send_header('Content-Type', kind)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if not self.allowed():
+            return
+        if self.path == '/':
+            with open('window/index.html', 'rb') as f:
+                self.answer(200, 'text/html; charset=utf-8', f.read())
+        elif self.path == '/changes':
+            self.changes()
+        else:
+            self.answer(404, 'text/plain', b'')
+
+    def changes(self):
+        global pages
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Connection', 'close')
+        self.end_headers()
+        seen = 0
+        with changed:
+            pages += 1
+        try:
+            while True:
+                with changed:
+                    changed.wait_for(lambda: count > seen, 5)
+                    news = {name: value for name, (at, value) in state.items() if at > seen}
+                    seen = count
+                self.wfile.write(b'data: ' + json.dumps(news).encode() + b'\n\n')
+                self.wfile.flush()
+        except OSError:
+            pass
+        finally:
+            with changed:
+                pages -= 1
+            self.close_connection = True
+
+    def do_POST(self):
+        if not self.allowed():
+            return
+        line = self.rfile.read(min(int(self.headers.get('Content-Length') or 0), 64)).decode(errors='replace')
+        # Other sites cannot send this header without asking first.
+        if self.path != '/do' or self.headers.get('X-Mako') != '1' or not COMMANDS.fullmatch(line):
+            self.answer(400, 'text/plain', b'')
+            return
+        try:
+            error = command(line)
+        except OSError:
+            error = 'The unit is off'
+        self.answer(200, 'text/plain; charset=utf-8', error.encode())
+
+    def log_message(self, *_):
+        pass
+
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+
+
+os.makedirs(RUN, exist_ok=True)
+try:
+    server = Server(('127.0.0.1', PORT), Page)
+except OSError as e:
+    sys.exit(f'port {PORT}: {e.strerror}')
+for work in (watch_board, watch_screen, watch_hub):
+    threading.Thread(target=work, daemon=True).start()
+print(f'http://127.0.0.1:{PORT}', flush=True)
+if '--no-browser' not in sys.argv:
+    webbrowser.open(f'http://127.0.0.1:{PORT}')
+try:
+    server.serve_forever()
+except KeyboardInterrupt:
+    pass
