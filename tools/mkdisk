@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds the virtual unit's eMMC: same partitions as mkparts makes on the unit.
-# usage: tools/mkdisk <version, like 0.1.0-rc.62, or folder> [disk]
+# usage: tools/mkdisk <version, like 0.1.0-rc.68, or folder> [disk]
 # A version is downloaded from the public releases. A folder holds the *-full.raucb files of
 # a release, or images: rootfs.squashfs hub.ext4 gui.tar logger.tar zImage *.dtb.
 # RECOVERY=<recovery.ext4> adds the recovery system, which is not public.

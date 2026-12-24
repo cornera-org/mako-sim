@@ -36,7 +36,7 @@ downloaded by `tools/phone`. No admin rights are needed.
 ```sh
 kernel/build.sh               # once
 bootstage/build.sh            # once
-tools/mkdisk 0.1.0-rc.67      # this release or a later one, or a folder with local images
+tools/mkdisk 0.1.0-rc.68      # this release or a later one, or a folder with local images
 tools/unit start
 tools/unit wait               # until the hub answers
 tools/unit shot screen.png    # the screen, as it is mounted: portrait

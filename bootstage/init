@@ -40,11 +40,7 @@ if ! $B mount -t squashfs -o ro $root /newroot && ! $B mount -t ext4 -o ro $root
   echo "SIM: no system in $root"; $B sleep 2; $B reboot -f
 fi
 $B ip link set eth0 up; $B ip addr add 10.0.2.15/24 dev eth0; $B ip route add default via 10.0.2.2
-# releases before 0.1.0-rc.63 do not read the launcher's key: change that one setting for them
-c=etc/ssh/sshd_config; $B mount -t f2fs /dev/mmcblk1p8 /t; o=/t/overlay/$c
-if $B grep -q /var/lib/ssh/authorized_keys /newroot/$c; then $B rm -f $o; else
-  $B mkdir -p ${o%/*}; $B sed 's|^AuthorizedKeysFile.*|AuthorizedKeysFile /var/lib/ssh/authorized_keys|' /newroot/$c > $o
-fi
+$B mount -t f2fs /dev/mmcblk1p8 /t
 [ ! -f /status.raucs ] || $B cp /status.raucs /t/lib/rauc/
 $B umount /t
 for p in /sys/class/virtio-ports/*; do
