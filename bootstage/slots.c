@@ -1,7 +1,7 @@
 // Picks what to start, by the rules of the unit's boot loader (awboot, main.c and lib/bootconf.c):
 // boot.cfg names the slots, a slot with too many unconfirmed starts or marked bad is skipped,
 // and every start counts until the running system confirms it (slotctl boot-ok).
-// usage: slots <boot folder> [R]     prints: <rootfs slot> <master slot or -> <kernel arguments>
+// usage: slots <boot folder> [R]     prints: <rootfs slot> <core slot or -> <kernel arguments>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -103,17 +103,17 @@ int main(int argc, char **argv) {
 	value("args", args, sizeof args);
 	if (!has("kernel", 0x24, 0x016f2818) || !has("dtb", 0, 0xedfe0dd0)) return 1;
 
-	char master = '-';
+	char core = '-';
 	int m = 0;
 	if (n) {
 		for (int i = 3; i < 5; i++) good[i] = usable("MN"[i - 3], starts[i]);
-		m = named("master", 'M') == 'N' ? 4 : 3;
-		if (!good[m] && good[7 - m]) say("switch master slot to %c\n", "MN"[(m = 7 - m) - 3]);
-		master = "MN"[m - 3];
+		m = named("core", 'M') == 'N' ? 4 : 3;
+		if (!good[m] && good[7 - m]) say("switch core slot to %c\n", "MN"[(m = 7 - m) - 3]);
+		core = "MN"[m - 3];
 	}
 	starts[n] += 1;
 	if (m) starts[m] += 1;
-	say("slot %c, master %c\n", slot, master);
-	printf("%c %c %s\n", slot, master, args);
+	say("slot %c, core %c\n", slot, core);
+	printf("%c %c %s\n", slot, core, args);
 	return 0;
 }

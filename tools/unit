@@ -33,7 +33,7 @@ identity) # name and password of the unit's Wi-Fi network, kept for the phone
   [ -s $R/identity ] || { "$0" ssh 'mako-wifi name; cat /var/lib/wifi/passphrase' > $R/identity; chmod 600 $R/identity; }
   cat $R/identity ;;
 stop) running && kill "$(cat $R/pid)" && echo stopped; rm -f $R/pid ;;
-wait) # until master answers
+wait) # until the hub answers
   t=$(date +%s); while [ $(($(date +%s) - t)) -lt "${2:-90}" ]; do
     running || { cat $R/qemu.log; exit 1; }
     grep -qs 'Kernel panic' $R/serial.log && exit 1

@@ -10,7 +10,7 @@ Not a speed test: a PC is not a T113.
 
 | Part | In the simulator |
 |---|---|
-| System, master, logger, GUI | The release's own files |
+| System, hub, logger, GUI | The release's own files |
 | Disk | Same partitions, slots and RAUC records |
 | Kernel | Same version and configuration, plus drivers for the virtual machine |
 | Bootloader | Its slot rules, rewritten in `bootstage/slots.c`. awboot itself does not run |
@@ -36,20 +36,20 @@ downloaded by `tools/phone`. No admin rights are needed.
 ```sh
 kernel/build.sh               # once
 bootstage/build.sh            # once
-tools/mkdisk 0.1.0-rc.62      # a public release, or a folder with local images
+tools/mkdisk 0.1.0-rc.67      # this release or a later one, or a folder with local images
 tools/unit start
-tools/unit wait               # until master answers
+tools/unit wait               # until the hub answers
 tools/unit shot screen.png    # the screen, as it is mounted: portrait
 tools/unit press 1            # buttons 1 to 4; add seconds to hold, p is the power key
 tools/unit ssh rauc status
 tools/unit stop               # cuts the power
 ```
 
-Master's HTTP port is `127.0.0.1:18000` and the message broker is
+The hub's HTTP port is `127.0.0.1:18000` and the message broker is
 `127.0.0.1:11883`. Everything the simulator makes is in `build/`. The disk
 `build/emmc.img` holds the unit's name, pairings and recordings.
 
-`tools/mkdisk` can also put your own master in a release, or keep the data of an
+`tools/mkdisk` can also put your own hub in a release, or keep the data of an
 older disk. Its first lines explain how.
 
 ## Connect the phone
@@ -76,9 +76,7 @@ on a real phone. `tools/radio-log` shows what the two say to each other.
 ## Updates from the phone
 
 The app installs releases on the virtual unit. Tried so far: a full release over
-Wi-Fi, and the GUI alone over Bluetooth. Both need the app and master from
-after 24 December 2026: release 0.1.0-rc.62 loses parts of long answers over
-Bluetooth. RAUC
+Wi-Fi, and the GUI alone over Bluetooth, both before the hub got its name. RAUC
 checks the signature, writes the spare slot, and the next start uses it. A slot
 that fails to confirm three starts is left for the other one. Start counters
 survive a restart and are lost with `tools/unit stop`, as without a battery.
