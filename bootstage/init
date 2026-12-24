@@ -22,7 +22,8 @@ if [ ! -f /t/boot.cfg ]; then
   for s in R A B; do
     printf 'kernel=zImage\ndtb=%s\nargs=console=ttyS3,115200 earlycon root=/dev/mmcblk1p%s ro rootwait\n' "$dtb" $n > /t/$s.cfg; n=$((n+1))
   done
-  for s in R A B M N; do echo good > /t/$s.state; done
+  for s in R A M; do echo good > /t/$s.state; done
+  for s in B N; do echo bad > /t/$s.state; done # empty
   printf 'slot=A\nmaster=M\n' > /t/boot.cfg
 fi
 SIM=$($B cat /proc/cmdline)

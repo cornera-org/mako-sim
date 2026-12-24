@@ -92,13 +92,13 @@ int main(int argc, char **argv) {
 	}
 	slot = "RAB"[n];
 
-	// awboot goes on calling it by the first name if it has to take the settings of another one
 	char cfg[] = "?.cfg", args[128] = "";
-	cfg[0] = slot;
-	if (!load(cfg)) {
-		cfg[0] = n && good[3 - n] ? "RAB"[3 - n] : 'R';
-		say("no settings for slot %c, taking those of %c\n", slot, cfg[0]);
-		if (!load(cfg) && (cfg[0] == 'R' || !load("R.cfg"))) return say("no settings for the recovery\n"), 1;
+	while (cfg[0] = slot, !load(cfg)) {
+		if (!n) return say("no settings for the recovery\n"), 1;
+		good[n] = 0;
+		n = good[3 - n] ? 3 - n : 0;
+		say("no settings for slot %c, going to %c\n", slot, "RAB"[n]);
+		slot = "RAB"[n];
 	}
 	value("args", args, sizeof args);
 	if (!has("kernel", 0x24, 0x016f2818) || !has("dtb", 0, 0xedfe0dd0)) return 1;
