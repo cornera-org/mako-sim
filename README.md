@@ -75,7 +75,9 @@ on a real phone. `tools/radio-log` shows what the two say to each other.
 
 ## Updates from the phone
 
-The app installs releases on the virtual unit over Wi-Fi or Bluetooth. RAUC
+The app installs releases on the virtual unit. Tried so far: a full release over
+Wi-Fi, and the GUI alone over Bluetooth. Both needed fixes in the app and in
+master that are not in their repositories yet (24 December 2026). RAUC
 checks the signature, writes the spare slot, and the next start uses it. A slot
 that fails to confirm three starts is left for the other one. Start counters
 survive a restart and are lost with `tools/unit stop`, as without a battery.
