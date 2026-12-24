@@ -67,7 +67,7 @@ tools/phone adb install app.apk
 
 Restart the unit after every restart of the phone, or it has no Bluetooth.
 
-Use an x86_64 build of the app. Then pair, join the unit's Wi-Fi and update as
+The app's source is not public yet. Use an x86_64 build of it. Then pair, join the unit's Wi-Fi and update as
 on a real phone. `tools/radio-log` shows what the two say to each other.
 
 > If the PC is on a real Mako's Wi-Fi, `192.168.46.1` typed on the PC or in
@@ -76,8 +76,9 @@ on a real phone. `tools/radio-log` shows what the two say to each other.
 ## Updates from the phone
 
 The app installs releases on the virtual unit. Tried so far: a full release over
-Wi-Fi, and the GUI alone over Bluetooth. Both needed fixes in the app and in
-master that are not in their repositories yet (24 December 2026). RAUC
+Wi-Fi, and the GUI alone over Bluetooth. Both need the app and master from
+after 24 December 2026: release 0.1.0-rc.62 loses parts of long answers over
+Bluetooth. RAUC
 checks the signature, writes the spare slot, and the next start uses it. A slot
 that fails to confirm three starts is left for the other one. Start counters
 survive a restart and are lost with `tools/unit stop`, as without a battery.
