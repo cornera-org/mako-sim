@@ -13,6 +13,7 @@ if [ ! -d "$I" ]; then
   [ -f "$I/manifest.json" ] || gh release download "v$1" -R cornera-org/mako-releases -D "$I" -p '*-full.raucb' -p manifest.json
 fi
 I=$(realpath "$I")
+mkdir -p "$(dirname "$D")"
 T=$(mktemp -d "$(dirname "$D")/mkdisk.XXXX"); trap 'rm -rf "$T"' EXIT
 [ ! -e "$D" ] || { echo "$D exists: remove it first, it holds the unit's data" >&2; exit 1; }
 if [ ! -f "$I/rootfs.squashfs" ]; then
