@@ -82,6 +82,11 @@ tools/unit board battery 37   # also usb 5000, temperature 45, ...
 tools/unit board state        # supplies, backlight, LEDs, battery
 ```
 
+The unit can update this firmware, from the phone or by itself. The new one goes
+into `build/run/mcu/flash`. The PC cannot run it: only its version counts from
+then on. Take the battery out during the transfer and the MCU does not start any
+more, like the real one. Delete `flash` to repair it.
+
 `tools/unit stop` takes the battery out. Without the MCU the unit just starts,
 and shows no battery.
 
@@ -108,8 +113,10 @@ on a real phone. `tools/radio-log` shows what the two say to each other.
 
 ## Updates from the phone
 
-The app installs releases on the virtual unit. Tried so far: the public release
-0.1.0-rc.68 over Wi-Fi, and the GUI alone over Bluetooth. RAUC
+The app installs releases on the virtual unit, over Wi-Fi or Bluetooth, and the
+MCU's firmware. A whole system takes about one minute over Wi-Fi and nine over
+Bluetooth, with 0.1.0-rc.68 as the release. The fast Bluetooth transfer needs a
+hub later than that; with an older one it takes half an hour or more. RAUC
 checks the signature, writes the spare slot, and the next start uses it. A slot
 that fails to confirm three starts is left for the other one. Start counters
 survive a restart and are lost with `tools/unit stop`, as without a battery.

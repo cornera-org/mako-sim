@@ -3,8 +3,8 @@
 # usage: tools/pair-app <agent-device command>
 cd "$(dirname "$0")/.."; A=$1 N=${2:-Mako-}
 ref() { $A snapshot -i 2>/dev/null | grep -E "$1" | head -1 | grep -oE '@e[0-9]+(-s[0-9]+)?' | head -1; }
-$A press "$(ref 'button\] "Search for a Mako"')" > /dev/null; sleep 4
-r=$(ref "button\] \"$N"); [ -n "$r" ] || { echo "unit not found"; exit 1; }
+$A press "$(ref 'button\] "Search for a Mako"')" > /dev/null
+for i in $(seq 20); do sleep 1; r=$(ref "button\] \"$N"); [ -n "$r" ] && break; done; [ -n "$r" ] || { echo "unit not found"; exit 1; }
 $A press "$r" > /dev/null
 t=$(date +%s); for i in $(seq 8); do sleep 0.3; p=$(ref '"Pair . connect"'); [ -n "$p" ] && break; done
 # Android shows the request as a pop-up or only in its notification list

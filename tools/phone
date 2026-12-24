@@ -45,7 +45,7 @@ C
   H=build/hub; mkdir -p $H
   setsid radio/hub "$EMU/netsimd" $H "$NAME" "$PASS" > $H/hub.log 2>&1 < /dev/null &
   echo $! > $H/pid
-  for i in $(seq 40); do [ -S $H/netsim.sock ] && break; sleep 0.1; done
+  for i in $(seq 100); do grep -q '^the unit is' $H/hub.log && break; sleep 0.1; done # first the unit: its Bluetooth address comes from the order
   env ANDROID_HOME="$W/sdk" ANDROID_SDK_ROOT="$W/sdk" ANDROID_AVD_HOME="$W/avd" XDG_RUNTIME_DIR="$W/run" TMPDIR="$W/tmp" \
     setsid "$W/sdk/emulator/emulator" -avd mako -ports "$PORT,$((PORT + 1))" -no-window -no-audio -no-boot-anim -no-metrics -no-snapshot -gpu swiftshader_indirect ${EMU_ARGS:-} \
     -packet-streamer-endpoint "unix:$PWD/$H/netsim.sock" > "$W/log" 2>&1 < /dev/null &
