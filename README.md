@@ -16,7 +16,9 @@ Not a speed test: a PC is not a T113.
 | Bootloader | Its slot rules, rewritten in `bootstage/slots.c`. awboot itself does not run |
 | Bluetooth, Wi-Fi | Virtual radios with the real protocols and pairing |
 | Four buttons | Sent with `tools/unit press` |
-| Management MCU, LED bar, motion sensor, GPS, CAN | Not there yet |
+| Management MCU | Its firmware built for the PC, if you have it. See below |
+| LED bar, backlight | Told as values, not drawn yet |
+| Motion sensor, GPS, CAN | Not there yet |
 
 The kernel a release installs is checked, but the simulator starts its own.
 So a release with a broken kernel still starts here.
@@ -52,6 +54,22 @@ The hub's HTTP port is `127.0.0.1:18000` and the message broker is
 `tools/mkdisk` can also put your own hub in a release, or keep the data of an
 older disk. Its first lines explain how.
 
+## Management MCU
+
+The MCU looks after battery, charger and supplies. Its firmware is not public
+yet. With its PC build at `build/mako-mcu` (a link is fine) or in `MCU=`, it
+decides when the unit has power:
+
+```sh
+tools/unit start              # connects the battery and holds button 1 once
+tools/unit press 1 2.6        # hold: turns the unit off, and on again
+tools/unit board battery 37   # also usb 5000, temperature 45, ...
+tools/unit board state        # supplies, backlight, LEDs, battery
+```
+
+`tools/unit stop` takes the battery out. Without the MCU the unit just starts,
+and shows no battery.
+
 ## Connect the phone
 
 The radios must be there before the unit starts, so the order matters:
@@ -75,8 +93,8 @@ on a real phone. `tools/radio-log` shows what the two say to each other.
 
 ## Updates from the phone
 
-The app installs releases on the virtual unit. Tried so far: a full release over
-Wi-Fi, and the GUI alone over Bluetooth, both before the hub got its name. RAUC
+The app installs releases on the virtual unit. Tried so far: the public release
+0.1.0-rc.68 over Wi-Fi, and the GUI alone over Bluetooth. RAUC
 checks the signature, writes the spare slot, and the next start uses it. A slot
 that fails to confirm three starts is left for the other one. Start counters
 survive a restart and are lost with `tools/unit stop`, as without a battery.

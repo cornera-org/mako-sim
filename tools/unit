@@ -1,50 +1,76 @@
 #!/bin/bash
 # Starts and reaches the virtual unit.
 #   tools/unit press <1-4|p> [seconds]
+#   tools/unit board state|battery <percent>|usb <mV>|temperature <C>|...   with a management MCU
 #   tools/unit start|stop|identity|wait [s]|log|ssh <command>|shot <file.png>
+# With a management MCU (MCU=<program>, or build/mako-mcu) button 1 turns the unit on and off, and start holds it once.
 # Radios: radio/hub, started by tools/phone. Without it the unit starts, but has no Bluetooth.
 set -euo pipefail
 cd "$(dirname "$0")/.."; R=build/run; mkdir -p $R
 SSH_PORT=${SSH_PORT:-10022} API_PORT=${API_PORT:-18000} MQTT_PORT=${MQTT_PORT:-11883}
+MCU=${MCU:-build/mako-mcu}
+powered() { [ -f $R/power.pid ] && grep -qa 'tools/power' /proc/"$(cat $R/power.pid)"/cmdline 2>/dev/null; }
 running() { [ -f $R/pid ] && [ "$(readlink /proc/"$(cat $R/pid)"/cwd 2>/dev/null)" = "$PWD" ] && grep -qa 'file=build/emmc.img' /proc/"$(cat $R/pid)"/cmdline; }
 case ${1:-} in
 start)
-  running && { echo "already running"; exit 1; }
+  { running || powered; } && { echo "already running"; exit 1; }
   [ -f $R/key ] || ssh-keygen -q -t ed25519 -N '' -C simulator -f $R/key
-  rm -f $R/qmp $R/keys $R/serial.log
+  rm -f $R/pid $R/power.pid $R/board $R/serial.log
   # the registers that count the starts: kept by a restart, lost without power
   head -c 4096 /dev/zero > $R/rtc
-  setsid qemu-system-arm -name mako-sim -M virt,highmem=off -accel tcg,thread=multi -cpu cortex-a7 -smp 2 -m "${MEM:-128}" \
+  if [ -x "$MCU" ]; then
+    setsid python3 tools/power "$MCU" $R > $R/power.log 2>&1 < /dev/null &
+    echo $! > $R/power.pid; sleep 0.5; powered || { cat $R/power.log; exit 1; }
+  else
+    setsid "$0" linux < /dev/null > /dev/null 2>&1 &
+    sleep 0.7; running || { cat $R/qemu.log; exit 1; }
+  fi ;;
+linux) # the main CPU, as long as it has power. For tools/power
+  link=null,; [ ! -S $R/mcu/link ] || [ ! -f $R/power.pid ] || link=socket,path=$R/mcu/link,reconnect-ms=1000,
+  rm -f $R/qmp $R/keys
+  echo $$ > $R/pid
+  exec qemu-system-arm -name mako-sim -M virt,highmem=off -accel tcg,thread=multi -cpu cortex-a7 -smp 2 -m "${MEM:-128}" \
     -kernel build/kernel/arch/arm/boot/zImage -initrd build/bootstage.zst \
     -append "console=ttyAMA0 mac80211_hwsim.radios=${RADIOS:-2} cfg80211.ieee80211_regdom=${COUNTRY:-FR} ${APPEND:-}" \
     -fw_cfg name=opt/sim/ssh.pub,file=$R/key.pub \
     -object memory-backend-file,id=rtc,size=4096,mem-path=$R/rtc,share=on -device ivshmem-plain,memdev=rtc,addr=12 \
     -device sdhci-pci,id=sd1,addr=5 -drive if=none,id=emmc,file=build/emmc.img,format=raw -device emmc,drive=emmc -device sdhci-pci,id=sd0,addr=4 \
     -device virtio-gpu-pci,xres=480,yres=800 -device virtio-rng-pci \
-    -chardev null,id=mcu -device pci-serial,chardev=mcu,addr=8 \
+    -chardev ${link}id=mcu -device pci-serial,chardev=mcu,addr=8 \
     -chardev socket,id=bt,path=build/hub/bt.sock,reconnect-ms=1000 -device pci-serial,chardev=bt,addr=9 \
     -chardev socket,id=keys,path=$R/keys,server=on,wait=off -device virtio-serial-pci -device virtserialport,chardev=keys,name=sim.keys \
     -netdev user,id=n0,hostfwd=tcp:127.0.0.1:"$SSH_PORT"-:22,hostfwd=tcp:127.0.0.1:"$API_PORT"-:8000,hostfwd=tcp:127.0.0.1:"$MQTT_PORT"-:1883 \
     -device virtio-net-pci,netdev=n0,addr=10 \
     -netdev stream,id=phone,server=off,addr.type=unix,addr.path=build/hub/wifi.sock,reconnect-ms=1000 -device virtio-net-pci,netdev=phone,addr=11 \
-    -display none -serial file:$R/serial.log -qmp unix:$R/qmp,server=on,wait=off -monitor none > $R/qemu.log 2>&1 < /dev/null &
-  echo $! > $R/pid; sleep 0.5; running || { cat $R/qemu.log; exit 1; } ;;
+    -display none -serial file:$R/serial.log -qmp unix:$R/qmp,server=on,wait=off -monitor none > $R/qemu.log 2>&1 < /dev/null ;;
 identity) # name and password of the unit's Wi-Fi network, kept for the phone
   [ -s $R/identity ] || { "$0" ssh 'mako-wifi name; cat /var/lib/wifi/passphrase' > $R/identity; chmod 600 $R/identity; }
   cat $R/identity ;;
-stop) running && kill "$(cat $R/pid)" && echo stopped; rm -f $R/pid ;;
+stop)
+  if powered; then kill "$(cat $R/power.pid)"; echo stopped; elif running; then kill "$(cat $R/pid)"; echo stopped; fi
+  rm -f $R/pid $R/power.pid ;;
+board) shift; python3 - $R/board "$*" <<'P'
+import socket,sys,time
+s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.sendall(sys.argv[2].encode()+b'\n'); s.settimeout(0.4)
+try:
+    while d:=s.recv(65536): sys.stdout.write(d.decode())
+except TimeoutError: pass
+P
+  ;;
 wait) # until the hub answers
   t=$(date +%s); while [ $(($(date +%s) - t)) -lt "${2:-90}" ]; do
-    running || { cat $R/qemu.log; exit 1; }
+    running || powered || { cat $R/qemu.log; exit 1; }
     grep -qs 'Kernel panic' $R/serial.log && exit 1
     curl -s -m1 -o /dev/null "http://127.0.0.1:$API_PORT/" && { echo "up after $(($(date +%s) - t)) s"; exit 0; }; sleep 0.25
   done; echo "no answer"; exit 1 ;;
 log) cat $R/serial.log ;;
 ssh) shift; exec timeout "${T:-30}" ssh -q -i $R/key -o IdentityAgent=none -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 -p "$SSH_PORT" root@127.0.0.1 "$@" ;;
-press) python3 - $R/keys "$2" "${3:-0.1}" <<'P'
+press) python3 - $R/$(powered && echo board || echo keys) "$2" "${3:-0.1}" <<'P'
 import socket,sys,time
 s=socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
-for v in (1,0): s.sendall(f'{sys.argv[2]} {v}\n'.encode()); time.sleep(float(sys.argv[3]))
+k=sys.argv[2]
+if sys.argv[1].endswith('board'): k='button' if k=='1' else 'key '+k
+for v in (1,0): s.sendall(f'{k} {v}\n'.encode()); time.sleep(float(sys.argv[3]))
 P
   ;;
 shot) python3 - "$R/qmp" "$(realpath -m "$2")" <<'P'
@@ -55,5 +81,5 @@ for c in ({"execute":"qmp_capabilities"},{"execute":"screendump","arguments":{"f
     if 'error' in r: sys.exit(r['error']['desc'])
 P
   ;;
-*) sed -n 2,5p "$0"; exit 2 ;;
+*) sed -n 2,6p "$0"; exit 2 ;;
 esac

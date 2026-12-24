@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""The unit's supplies: runs the management MCU, starts the Linux side when the
+MCU turns its supplies on, and tells each what the other's wires do.
+    tools/power <MCU program> <folder>      started by tools/unit
+
+Programs that show or operate the unit connect to <folder>/board. They get what
+the MCU's control line says, and send its commands (battery 30, usb 5000, ...),
+"button 0|1" for button 1, which both chips see, and "key 2|3|4 0|1"."""
+import json, os, selectors, signal, socket, subprocess, sys, time
+
+TOOLS = os.path.dirname(os.path.abspath(__file__))
+program, folder = os.path.abspath(sys.argv[1]), sys.argv[2]
+wait = selectors.DefaultSelector()
+pins, clients = dict.fromkeys(('io', 'core', 'reset', 'emmc-off', 'run'), 0), []
+linux = keys = None
+held = time.monotonic() + 0.7  # then button 1 is held until the unit is on, once
+
+
+def connect(path, seconds):
+    end = time.monotonic() + seconds
+    while True:
+        s = socket.socket(socket.AF_UNIX)
+        try:
+            s.connect(path)
+            return s
+        except OSError:
+            s.close()
+            if time.monotonic() > end:
+                return None
+            time.sleep(0.02)
+
+
+def say(line):
+    control.sendall(line.encode() + b'\n')
+
+
+def key(name, down):
+    if keys:
+        try:
+            keys.sendall(f'{name} {down}\n'.encode())
+        except OSError:
+            pass
+
+
+def start_linux():
+    global linux, keys
+    linux = subprocess.Popen([TOOLS + '/unit', 'linux'])
+    keys = connect(folder + '/keys', 5)
+    say('cpu 1')
+
+
+def stop_linux():
+    global linux, keys
+    if linux:
+        linux.kill()  # no supply: nothing gets saved
+        linux.wait()
+        gone()
+
+
+def gone():
+    global linux, keys
+    linux = None
+    if keys:
+        keys.close()
+        keys = None
+    say('cpu 0')
+
+
+def reset_linux():
+    s = connect(folder + '/qmp', 1)
+    if s:
+        for command in ('qmp_capabilities', 'system_reset'):
+            s.sendall(json.dumps({'execute': command}).encode() + b'\n')
+        s.close()
+
+
+def pin(name, value):
+    before, pins[name] = pins.get(name), value
+    on = pins.get('io') and pins.get('core')
+    if name in ('io', 'core') and not on:
+        stop_linux()
+    elif name in ('io', 'core', 'reset') and on and not pins['reset'] and not linux:
+        if not pins['emmc-off']:  # without it the CPU waits for USB
+            start_linux()
+    elif name == 'reset' and before and not value:
+        reset_linux()
+    if name == 'run' and before != value:
+        key('p', int(not value))
+
+
+def command(line):
+    word = line.split()
+    if word[:1] == ['key'] and len(word) == 3:
+        key(word[1], word[2])
+    elif word:
+        say(line)
+        if word[0] == 'button' and len(word) == 2:
+            key('1', word[1])
+
+
+def end(*_):
+    sys.exit(0)
+
+
+signal.signal(signal.SIGTERM, end)
+signal.signal(signal.SIGINT, end)
+os.makedirs(folder + '/mcu', exist_ok=True)
+mcu = subprocess.Popen([program, folder + '/mcu'])
+try:
+    control = connect(folder + '/mcu/control', 5)
+    if not control:
+        sys.exit('the MCU program does not answer')
+    if os.path.exists(folder + '/board'):
+        os.unlink(folder + '/board')
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(folder + '/board')
+    server.listen()
+    for s in (control, server):
+        wait.register(s, selectors.EVENT_READ)
+    rest = {control: b''}
+    while True:
+        ready = [k.fileobj for k, _ in wait.select(0.2)]
+        for s in ready:
+            if s is server:
+                c = server.accept()[0]
+                clients.append(c)
+                rest[c] = b''
+                wait.register(c, selectors.EVENT_READ)
+                continue
+            try:
+                data = s.recv(65536)
+            except OSError:
+                data = b''
+            if not data:
+                if s is control:
+                    sys.exit('the MCU program ended')
+                wait.unregister(s)
+                clients.remove(s)
+                s.close()
+                continue
+            *lines, rest[s] = (rest[s] + data).split(b'\n')
+            for line in lines:
+                line = line.decode(errors='replace').strip()
+                if s is not control:
+                    command(line)
+                    continue
+                for c in clients:
+                    try:
+                        c.sendall(line.encode() + b'\n')
+                    except OSError:
+                        pass
+                word = line.split()
+                if word[:1] == ['pin']:
+                    pin(word[1], int(word[2]))
+        if linux and linux.poll() is not None:
+            gone()  # Linux turned itself off
+        if held and time.monotonic() > held:
+            if linux or time.monotonic() > held + 5:
+                command('button 0')
+                held = None
+            elif time.monotonic() < held + 0.3:
+                command('button 1')
+finally:
+    if linux:
+        linux.kill()
+    mcu.kill()

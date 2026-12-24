@@ -56,7 +56,7 @@ truncate -s 127M "$T/x"; mkfs.exfat -q "$T/x" >/dev/null; put "$T/x" boot
 [ -z "${RECOVERY:-}" ] || put "$RECOVERY" recovery
 # exfat cannot be filled without mounting it: the boot stage does that at the first start
 # With it goes RAUC's record of what is installed. The app compares releases by it.
-for s in "rootfs.0 $I/rootfs.squashfs" "hub.0 $I/hub.ext4"; do
+for s in "rootfs.0 $I/rootfs.squashfs" "hub.0 $T/m"; do
   printf '[slot.%s]\nbundle.compatible=%s\nbundle.version=%s\nstatus=ok\nsha256=%s\nsize=%s\ninstalled.timestamp=%s\ninstalled.count=1\nactivated.timestamp=%s\nactivated.count=1\n\n' \
     "${s%% *}" "${COMPATIBLE:-${compatible:-mako-rev-a}}" "${VERSION:-${version:-dev}}" "$(sha256sum < "${s#* }" | cut -d' ' -f1)" "$(stat -c %s "${s#* }")" "$(date -u +%FT%TZ)" "$(date -u +%FT%TZ)"
 done > "$T/status.raucs"
